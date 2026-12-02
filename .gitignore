@@ -8,3 +8,6 @@ dist/apk/
 firmware-artifacts/
 tenants.json
 cli/live-record.env
+
+material/
+.idea/
