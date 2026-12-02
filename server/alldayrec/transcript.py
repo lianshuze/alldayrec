@@ -147,6 +147,8 @@ def split_voice(g: dict, x: np.ndarray, embed, cos: float = None) -> list[dict]:
     if starts[-1] != len(y) - w:
         starts.append(len(y) - w)
     es = [(s / SR, embed(y[s:s + w])) for s in starts]
+    if any(e is None for _, e in es):  # no voiceprints to compare (the service is down): no cut by voice
+        return [g]
     unit = lambda v: v / np.linalg.norm(v)
     best = None
     for t in np.arange(SPLIT_WIN_S, len(y) / SR - SPLIT_WIN_S + 1e-6, SPLIT_HOP_S):
@@ -165,9 +167,10 @@ def split_voice(g: dict, x: np.ndarray, embed, cos: float = None) -> list[dict]:
 
 
 def voices(embed, segs: list[dict], x: np.ndarray, music=None, turns=None) -> list:
-    """label_sentences' voiceprints, the diarist untouched: per sentence None (too short to embed, or music: music 1)
-    or its parts (split_speakers) each with the voiceprint dia.add takes. Nothing here depends on another piece: the
-    final layer runs it for several pieces at once and labels them in order (label)."""
+    """label_sentences' voiceprints, the diarist untouched: per sentence None (too short to embed, music: music 1, or
+    a part the embedder could not take: a voiceprint service that is down) or its parts (split_speakers) each with the
+    voiceprint dia.add takes. Nothing here depends on another piece: the final layer runs it for several pieces at once
+    and labels them in order (label)."""
     out = []
     for g in segs:
         a, b = g["start_ms"] / 1000, g["end_ms"] / 1000
@@ -184,7 +187,9 @@ def voices(embed, segs: list[dict], x: np.ndarray, music=None, turns=None) -> li
                 pa, pb = p["start_ms"] / 1000, p["end_ms"] / 1000
                 y = x[int(pa * SR):int(min(pb, pa + 15) * SR)]
             es.append(embed(y))
-        out.append(list(zip(parts, es)))
+        # a part without a voiceprint leaves the whole sentence without one, as a too short one: label() then says S?
+        # (its split is dropped too, rather than half of it labelled and half not)
+        out.append(list(zip(parts, es)) if all(e is not None for e in es) else None)
     return out
 
 

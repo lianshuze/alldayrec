@@ -58,7 +58,7 @@ def seg_embs(device: str, segs: list[dict], vs: list, at) -> list[tuple]:
     (vs), with its own span, as float16, the row it went in (its place in final_rows' rows; segs: as label() and
     final_rows left them) and the segment's place in vs; none for a part in no row. No new inference; db.put_seg_embs
     puts the rowid and the start for the row."""
-    model = f"{infer.EMB}@{infer.MODELS[infer.EMB][:12]}"
+    model = infer.EMBED_TAG
     ts = lambda s: db.ms(iso(at(s / 1000)))  # as its row's start: db.ms of the same iso
     rows = {id(o): g["row"] for g in segs for o in (g, *(g.get("words") or []))}
     # a part is in segs, or label() joined it again into one holding its first word (by identity: segments overlap)

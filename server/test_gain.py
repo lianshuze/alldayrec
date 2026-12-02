@@ -338,16 +338,24 @@ def test_float_into_models():
     assert np.isfinite(infer.levels(x)).all() and infer.levels(x).max() > 0 and selfvoice.level(x) > -3, "past 0 dBFS: as it is"
 
 
-@pytest.mark.skipif(not all((infer.DIR / n).is_file() for n in (infer.EMB, infer.YAMNET, infer.SEG, infer.VAD, infer.CMVN)),
+@pytest.mark.skipif(not all((infer.DIR / n).is_file() for n in (infer.YAMNET, infer.SEG, infer.VAD, infer.CMVN)),
                     reason="the model files are not in MODELS_DIR (CI)")
-def test_float_into_onnx_models():
+def test_float_into_onnx_models(monkeypatch):
     from alldayrec import music, transcript
     x = up(speech(3, 2, -10), 12)
     assert np.isfinite(infer.fbank(x)).all()
-    e = infer.embedder()(x)
-    assert np.isfinite(e).all() and abs(np.linalg.norm(e) - 1) < 1e-5
     music.heard(x)
     assert np.isfinite(transcript.segment(x[:transcript.SEG_N])).all()
+
+
+def test_float_into_voiceprints(monkeypatch):
+    """Past full scale into the voiceprint path: the service is handed the samples as int16 and the sentence is left
+    without a voiceprint when it does not answer, never an exception (transcript.voices then says S?)."""
+    x = up(speech(3, 2, -10), 12)
+    monkeypatch.setattr(infer, "NPU_EMBED_URL", "http://127.0.0.1:9/embed")  # nothing there: refused at once
+    monkeypatch.setenv("NPU_EMBED_WAIT", "0")
+    monkeypatch.setattr(infer, "NPU_EMBED_TRIES", 1)
+    assert infer.embedder()(x) is None
 
 
 def test_validation(tmp_path, monkeypatch, capsys):

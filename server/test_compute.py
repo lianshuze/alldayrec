@@ -35,7 +35,7 @@ from test_backlog import DEVICE, SR, flac, hear, rig, tone
 from test_late_audio import span, store  # noqa: F401 (store: a fixture)
 
 TOKEN = "test-token"
-MODELS = all((infer.DIR / n).is_file() for n in (infer.EMB, infer.YAMNET, infer.SEG))
+MODELS = all((infer.DIR / n).is_file() for n in (infer.YAMNET, infer.SEG))
 
 
 class Stub:
@@ -307,7 +307,7 @@ def test_load(service, monkeypatch, caplog, tmp_path):
     monkeypatch.setattr(compute, "REMOTE", None)
     assert isinstance(compute.load(), Stub) and not compute.served(), "INFER_URL unset: in this process, as before"
     monkeypatch.setenv("INFER_URL", service)
-    assert compute.served() == {infer.EMB, infer.YAMNET, infer.SEG}, "nor downloaded or checked at start"
+    assert compute.served() == {infer.YAMNET, infer.SEG}, "nor downloaded or checked at start"
     infer.fetch(tmp_path, skip=set(infer.MODELS))  # nothing to download, nothing missing
     infer.check(tmp_path, skip=set(infer.MODELS))
     with pytest.raises(SystemExit, match=infer.VAD):
@@ -335,7 +335,7 @@ def test_load(service, monkeypatch, caplog, tmp_path):
     compute.STOP.clear()
 
     monkeypatch.setenv("INFER_TOKEN", TOKEN)
-    other = types.SimpleNamespace(models=lambda: {infer.EMB: "other"}, DIM=192)
+    other = types.SimpleNamespace(models=lambda: {infer.YAMNET: "other"}, DIM=192)
     monkeypatch.setattr(infer_server, "compute", other)
     r = compute.load()
     assert not r.ok and "other models" in caplog.text

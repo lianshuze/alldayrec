@@ -165,3 +165,13 @@ def test_turns_chunk_edges(monkeypatch):
     monkeypatch.setattr(transcript, "_seg", lambda: Seg())
     got = transcript.turns(np.zeros(13 * SR, np.int16), 0.0, 13.0)
     assert len(got) == 1 and abs(got[0] - 1.0) < 0.05, got
+
+
+def test_no_voiceprint_when_the_service_is_down():
+    """A voiceprint service that answers nothing: voices() leaves the sentence without one (label() says S?), instead of
+    handing the diarist a None it cannot cluster (np.array of mixed rows)."""
+    x, g = audio((A, 3), (B, 3))
+    segs = [g]
+    assert transcript.voices(lambda y: None, segs, x) == [None]
+    marks = transcript.label(Dia(), segs, [None])
+    assert [(s["speaker"], s.get("split")) for s in segs] == [("S?", None)] and marks == [None]

@@ -126,7 +126,7 @@ CREATE TABLE IF NOT EXISTS seg_emb (          -- tenant "seg_emb" only: the voic
     device TEXT NOT NULL, start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL,  -- engine segment (transcript.voices: its
     part INTEGER NOT NULL, engine_speaker TEXT,     -- first 15 s) or part, unix ms; part: of one split_speakers cut (1 on,
                                                     -- each its own even when label() joins them again), 0 whole
-    model TEXT NOT NULL, e BLOB NOT NULL,           -- model: <file>@<sha256 12> (infer.MODELS); e: float16 x dim
+    model TEXT NOT NULL, e BLOB NOT NULL,           -- model: infer.EMBED_TAG (<file>@<sha256 12>); e: float16 x dim
     gain_db REAL NOT NULL DEFAULT 0,                -- the gain its audio was given before the model (dB; 0: as decoded)
     sentence INTEGER NOT NULL,                      -- its row's rowid in sentences: segments overlap and two rows can
     seg INTEGER NOT NULL,                           -- start in one ms (one id); seg: its engine segment's place in the

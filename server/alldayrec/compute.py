@@ -70,7 +70,8 @@ class Local:
 def models() -> dict:
     """The model files behind Compute and their sha256: the service's must be this server's."""
     from alldayrec import infer
-    return {n: infer.MODELS[n] for n in (infer.EMB, infer.YAMNET, infer.SEG)}
+    # EMB is left out: voiceprints come from NPU_EMBED_URL here, so no local file of it is served or checked
+    return {n: infer.MODELS[n] for n in (infer.YAMNET, infer.SEG)}
 
 
 def served() -> set:

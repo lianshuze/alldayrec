@@ -405,7 +405,7 @@ def test_pipelines_side_by_side(tmp_path, monkeypatch):
     assert not a.dias and not b.dias, "gone with their pipelines"
     embs = {t.id: tenant.call(t, lambda: db.conn().execute("SELECT * FROM seg_emb ORDER BY start_ms").fetchall()) for t in (a, b)}
     rows = tenant.call(a, db.sentences, core.iso(t0), "~", False, DEV)
-    assert [(r["device"], r["part"], r["engine_speaker"], r["model"], r["gain_db"]) for r in embs["a"]] == [(DEV, 0, "SPEAKER_0", f"redimnet2-b6.onnx@{infer.MODELS[infer.EMB][:12]}", 0.0)] * 2
+    assert [(r["device"], r["part"], r["engine_speaker"], r["model"], r["gain_db"]) for r in embs["a"]] == [(DEV, 0, "SPEAKER_0", infer.EMBED_TAG, 0.0)] * 2
     owners = tenant.call(a, lambda: [r[0] for r in db.conn().execute("SELECT s.id FROM seg_emb e JOIN sentences s ON s.rowid = e.sentence AND s.source = e.device"
                                                                     " AND s.start = e.sentence_start ORDER BY e.start_ms")])
     assert owners == [r["id"] for r in rows], "each with its own row"

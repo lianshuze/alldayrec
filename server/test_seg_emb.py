@@ -115,7 +115,7 @@ def test_rows_of_a_piece():
                                      ("mic", ms(t0) + p2["start_ms"], ms(t0) + p2["end_ms"], 2, "SPEAKER_0")]
     assert p1["end_ms"] <= 3000 <= p2["start_ms"]
     assert [np.frombuffer(r[6], np.float16).tolist() for r in rows] == [np.float16(e1).tolist(), np.float16(e2).tolist()]
-    assert {r[5] for r in rows} == {f"{infer.EMB}@{infer.MODELS[infer.EMB][:12]}"} and {r[7] for r in rows} == {0.0}
+    assert {r[5] for r in rows} == {infer.EMBED_TAG} and {r[7] for r in rows} == {0.0}
     assert {r[8:] for r in rows} == {(0, 0)} and row["start"] == core.iso(t0 + dt.timedelta(milliseconds=p1["start_ms"]))
 
 

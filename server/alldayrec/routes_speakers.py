@@ -388,6 +388,9 @@ MERGE_SUGGEST = float(os.environ.get("MERGE_SUGGEST", "0.45"))
 # (one instance: 679 cards -> 99, 85 % of the unnamed speech still on cards; the folded are passers-by in
 # crowded talks and media played aloud)
 OTHERS_MIN_S, OTHERS_MIN_CONVS = 180, 2
+SPEAKER_EXCLUDED_DEVICES = frozenset(
+    device.strip() for device in os.environ.get("SPEAKER_EXCLUDED_DEVICES", "").split(",") if device.strip()
+)
 
 
 def conv_start(conv_id: str) -> str:
@@ -424,7 +427,9 @@ def speaker_groups() -> list[dict]:
     for conv, h in db.name_hints().items():
         for x in hints.shown(h, (convs.get(conv) or {}).get("summary")):
             called.setdefault(f"{conv}|{x['who']}", set()).add(hints.canon(x["name"], al))
-    vs, out = classified_voices(convs), []
+    vs = [voice for voice in classified_voices(convs)
+          if (conversation := convs.get(voice["conv"])) and conversation.get("device") not in SPEAKER_EXCLUDED_DEVICES]
+    out = []
     for g in speakers.speakers(vs, SPEAKER_LINK, SPEAKER_SUGGEST, db.apart()):
         out.append({"id": g["id"], "name": g["name"], **describe(g["members"], convs, called),
                     "suggested": [{"id": speakers.key(s["members"][0]), "score": s["score"], **describe(s["members"], convs, called)}
