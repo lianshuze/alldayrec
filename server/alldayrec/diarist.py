@@ -14,7 +14,9 @@ import os
 import numpy as np
 
 TH = float(os.environ.get("DIAR_TH", "0.5"))  # cosine distance; lower splits one person into several ids (mergeable later), higher merges people (not undoable): 0.6 merged two colleagues in the 05-26 meeting
-OWNER_MIN = 0.7   # ReDimNet2 cluster vs owner bank: my clusters 0.79-0.99, others <= 0.63 (incl. unseen channels)
+# ReDimNet2 scores my clusters 0.79-0.99 against the owner bank, others <= 0.63. Another voiceprint model can sit
+# tighter (ERes2Net, on the RK3566 NPU: ~0.68 for me, ~0.25 for others), so the floor is set per model.
+OWNER_MIN = float(os.environ.get("OWNER_MIN", "0.7"))
 MIN_DUR = 1.0     # shorter sentences are not clustered: they join the nearest labelled centroid (11-09 replay: 0.5
                   # named 1.1 % of a person's sentences wrong, 1.5 left 2.3 % more unnamed)
 JOIN = float(os.environ.get("DIAR_JOIN", "0.35"))  # ... when at least this close, else S?; also for a lone long sentence

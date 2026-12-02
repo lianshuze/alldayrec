@@ -1,0 +1,30 @@
+# The voiceprint service on the NAS host: CAM++ on the RK3566's NPU, port 8799, the AllDayRec container's
+# infer.embedder() posts each sentence's PCM here. Install: README.md, next to this file.
+#   cp alldayrec-npu.service /etc/systemd/system/ && systemctl enable --now alldayrec-npu
+[Unit]
+Description=AllDayRec voiceprint service (CAM++ on the RK3566 NPU)
+Documentation=file:///vol1/alldayrec/rknn-test/README.md
+After=network-online.target sys-devices-platform-fde40000.npu.device
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/vol1/alldayrec/rknn-test
+Environment=NPU_VOICEPRINT_MODEL=/vol1/alldayrec/rknn-test/campplus-npu.rknn
+Environment=NPU_EMBED_PORT=8799
+Environment=PYTHONUNBUFFERED=1
+# a missing model is a config error, not a crash loop: the unit says so and stops
+ExecStartPre=/bin/test -r ${NPU_VOICEPRINT_MODEL}
+ExecStart=/vol1/alldayrec/rknn-test/venv/bin/python /vol1/alldayrec/rknn-test/npu_embed_server.py
+Restart=always
+RestartSec=5
+MemoryMax=800M
+CPUQuota=200%
+StandardOutput=append:/vol1/alldayrec/rknn-test/npu_embed.log
+StandardError=append:/vol1/alldayrec/rknn-test/npu_embed.log
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,14 +1,17 @@
-"""Speech detection and voiceprints on onnxruntime, in this process, without torch: FireRedVAD Stream-VAD and
-ReDimNet2 B6, the same models as before (on the main instance's audio: the same utterances and squeezed seconds, cosine
->= 0.9999998, the same diarist labels). The files live in MODELS_DIR, each pinned by its sha256 below; at start fetch()
-downloads the missing ones (sha256-checked), then check() stops the server when one is missing or different,
-there is no fallback. Where they come from: SOURCES; how the maintainer makes them: export_onnx.py.
+"""Local ONNX speech detection and audio classification (FireRedVAD Stream-VAD, YAMNet, pyannote's segmentation,
+EfficientAT), with voiceprints from the NPU service (server/tools/npu, one HTTP call a sentence).
+
+The local model files are pinned by their sha256 below and checked at startup: at start fetch() downloads the missing
+ones (sha256-checked), then check() stops the server when one is missing or different, there is no fallback. Where they
+come from: SOURCES; how the maintainer makes them: export_onnx.py. ReDimNet2 B6 is not one of them any more: the
+RK3566's NPU cannot take it (server/tools/npu/README.md), so the voiceprint model lives with that service instead.
 """
 import hashlib
 import logging
 import os
 import shutil
 import struct
+import time
 import urllib.request
 from functools import cache
 from pathlib import Path
@@ -33,14 +36,14 @@ GRAPH_OPT = {"all": ort.GraphOptimizationLevel.ORT_ENABLE_ALL,
 VAD_TARGET_DB = -42.0
 VAD_GAIN_MAX_DB = float(os.environ.get("VAD_GAIN_MAX_DB", "16"))  # 0: off, the VAD as before
 LEVEL_FRAMES = 1000  # 10 s of frames
-VAD, CMVN, EMB, YAMNET = "fireredvad-stream-vad.onnx", "fireredvad-cmvn.ark", "redimnet2-b6.onnx", "yamnet.onnx"  # YAMNET: music.py
+VAD, CMVN, YAMNET = "fireredvad-stream-vad.onnx", "fireredvad-cmvn.ark", "yamnet.onnx"  # YAMNET: music.py
+EMB = "redimnet2-b6.onnx"  # Used by the upstream export utility only; voiceprints come from the NPU service
 SEG = "pyannote-segmentation-3.0.onnx"  # transcript.turns
 MN10 = "mn10_as.onnx"  # sound.py's EfficientAT, only when SOUND_MODEL names mn10_as
 DNSMOS = "dnsmos-p808.onnx"  # quality.py's speech quality, only with QUALITY=1
 MODELS = {  # file: sha256 (sources and licenses: export_onnx.py)
     VAD: "b3c97836130dc34fc32d56fab551e88cf9454511de2b3c250a5e6578dee74b93",
     CMVN: "c87f6f13edf0f0ec7535ddfc9cc3387d9268cb234b70182d566c5e2edf3ca473",
-    EMB: "0a17d6472e4e7a31ffe254858574f6f1203acd5a5fa9a153a12556f4aaa72d81",
     YAMNET: "c114cb542a267e797c0d49cd3ad4ec7ede55d4328dc605f815d4474cec099d87",
     SEG: "220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079",
     MN10: "58d4c290739ef8f9d789cb5caa9ede47cef77866914984b9d5225e28de1fc069",
@@ -50,14 +53,12 @@ FIRERED = "https://raw.githubusercontent.com/FireRedTeam/FireRedVAD/71352f2c93c1
 SOURCES = {  # file: where fetch() downloads it from when it is missing
     VAD: FIRERED + "fireredvad_stream_vad_with_cache.onnx",
     CMVN: FIRERED + "cmvn.ark",
-    EMB: "https://github.com/suyiiyii/alldayrec/releases/download/models-v1/redimnet2-b6.onnx",  # export_onnx.py's export
     YAMNET: "https://github.com/suyiiyii/alldayrec/releases/download/models-v1/yamnet.onnx",  # made as export_onnx.py says
     SEG: "https://github.com/suyiiyii/alldayrec/releases/download/models-v1/pyannote-segmentation-3.0.onnx",  # sherpa-onnx's export
     MN10: "https://github.com/suyiiyii/alldayrec/releases/download/models-v1/mn10_as.onnx",  # made as export_onnx.py says
     # DNS-Challenge's DNSMOS/DNSMOS/model_v8.onnx at 785ab12 as it is (CC BY 4.0, Microsoft)
     DNSMOS: "https://github.com/suyiiyii/alldayrec/releases/download/models-v1/dnsmos-p808.onnx",
 }
-# export_onnx.py's ReDimNet2 differs byte for byte from machine to machine: only the release's file has the pinned sha256
 FIX = ("only the file at its URL is accepted: delete a wrong one and restart to download it again, or put it in {d} "
        "yourself (export_onnx.py is how the maintainer makes a new release file, not a way to get this one)")
 
@@ -189,11 +190,72 @@ class StreamVad:
         return [self.postprocessor.process_one_frame(p) for p in probs.reshape(-1).tolist()]
 
 
+# The voiceprint service (server/tools/npu, systemd on the NAS): POST mono 16 kHz little-endian int16 PCM, get a unit
+# float32 voiceprint back. It runs CAM++ in 2 s windows on the RK3566's NPU. EMBED_TAG names that model in the rows the
+# pipeline stores (seg_emb's model, voice_tools'), so a swapped model shows in the data instead of blending in: its
+# sha256 is the pinned campplus-npu.rknn, and the dimension is checked on every answer (a 512-dim model once made every
+# pass fail on a matmul).
+NPU_EMBED_URL = os.environ.get("NPU_EMBED_URL", "http://192.168.124.9:8799/embed")
+NPU_EMBED_TIMEOUT = float(os.environ.get("NPU_EMBED_TIMEOUT", "30"))
+NPU_EMBED_MODEL = os.environ.get("NPU_EMBED_MODEL", "campplus-npu.rknn")  # the service's /health "model"
+NPU_EMBED_DIM = int(os.environ.get("NPU_EMBED_DIM", "192"))
+NPU_EMBED_SHA256 = os.environ.get(
+    "NPU_EMBED_SHA256", "80590e4339efaf678a92cb3ac6ca828fc3e516d8a818fa3df77fbed12c49d20d")
+NPU_EMBED_TRIES = int(os.environ.get("NPU_EMBED_TRIES", "2"))  # a restart of the service is one refused connection
+EMBED_TAG = f"{NPU_EMBED_MODEL}@{NPU_EMBED_SHA256[:12]}"
+
+
+def npu_health(wait: float = 0.0) -> dict:
+    """The voiceprint service's /health, or {} when it cannot be reached (the service may start after this server:
+    wait up to wait seconds for it)."""
+    import httpx2
+    url = NPU_EMBED_URL.rsplit("/", 1)[0] + "/health"
+    end, err = time.monotonic() + wait, "no answer"
+    while True:
+        try:
+            with httpx2.Client(timeout=5, trust_env=False) as http:  # private network: never a proxy from the environment
+                r = http.get(url)
+            if r.status_code == 200:
+                return r.json()
+            err = f"HTTP {r.status_code}"
+        except Exception as e:
+            err = f"{type(e).__name__}: {e}"
+        if time.monotonic() >= end:
+            logging.warning("npu voiceprints: %s is not answering (%s): every sentence gets none until it does", url, err)
+            return {}
+        time.sleep(1.0)
+
+
 def embedder():
-    """ReDimNet2 B6: int16 audio -> unit voiceprint (192)."""
-    s = session(EMB, THREADS)
+    """int16 audio -> a unit voiceprint from the NPU service. None when the service is down or answers another model:
+    that sentence is labelled S? instead (transcript.voices), a service restart must not stop a pass."""
+    import httpx2
+    health = npu_health(wait=float(os.environ.get("NPU_EMBED_WAIT", "10")))
+    if health and (health.get("model"), health.get("dim")) != (NPU_EMBED_MODEL, NPU_EMBED_DIM):
+        # Not a warning: stored voiceprints are that model's, and another model's would silently never match them
+        raise SystemExit(
+            f"npu voiceprints: {NPU_EMBED_URL} runs {health.get('model')} at {health.get('dim')} dims, this server "
+            f"expects {NPU_EMBED_MODEL} at {NPU_EMBED_DIM} (NPU_EMBED_MODEL/NPU_EMBED_DIM, or the service's "
+            f"NPU_VOICEPRINT_MODEL): another model's voiceprints do not match the ones already stored")
+    http = httpx2.Client(timeout=httpx2.Timeout(NPU_EMBED_TIMEOUT, connect=2), trust_env=False)  # thread-safe, keeps the connection
 
     def embed(x: np.ndarray) -> np.ndarray:
-        e = s.run(None, {"wav": (x.astype(np.float32) / 32768)[None]})[0][0]
-        return e / np.linalg.norm(e)
+        body = np.ascontiguousarray(x, dtype=np.int16).tobytes()
+        for n in range(1, NPU_EMBED_TRIES + 1):
+            try:
+                r = http.post(NPU_EMBED_URL, content=body, headers={"Content-Type": "application/octet-stream"})
+                if r.status_code == 204:  # too little speech for one fbank frame
+                    return None
+                r.raise_for_status()
+                v = np.frombuffer(r.content, dtype="<f4")
+                if v.size != NPU_EMBED_DIM:
+                    raise ValueError(f"{v.size} dims, not {NPU_EMBED_DIM}")
+                norm = float(np.linalg.norm(v))
+                return v / norm if norm > 0 and np.isfinite(v).all() else None
+            except Exception as e:  # a sentence without a voiceprint, not a failed pass
+                if n < NPU_EMBED_TRIES:
+                    time.sleep(0.2)
+                    continue
+                logging.warning("npu voiceprints: %s failed %d times: %s: %s", NPU_EMBED_URL, n, type(e).__name__, e)
+                return None
     return embed

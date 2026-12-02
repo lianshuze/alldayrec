@@ -152,6 +152,8 @@ def split_voice(g: dict, x: np.ndarray, embed, cos: float = None) -> list[dict]:
     if starts[-1] != len(y) - w:
         starts.append(len(y) - w)
     es = [(s / SR, embed(y[s:s + w])) for s in starts]
+    if any(e is None for _, e in es):  # no voiceprints to compare (the service is down): no cut by voice
+        return [g]
     unit = lambda v: v / np.linalg.norm(v)
     best = None
     for t in np.arange(SPLIT_WIN_S, len(y) / SR - SPLIT_WIN_S + 1e-6, SPLIT_HOP_S):
@@ -279,11 +281,12 @@ def _log_music_errors(errors: list[tuple[float, Exception]], checked: int):
 
 def voices(embed, segs: list[dict], x: np.ndarray, music=None, turns=None, diarize=None, trace=None) -> list:
     """label_sentences' voiceprints, the diarist untouched: per sentence None (too short to embed, or music: music 1)
-    or its parts (split_speakers) each with the voiceprint dia.add takes. A sentence with no samples in x is too short.
-    music failing on a sentence's samples (the service's 400, 413 or 422: compute.py) is music not heard: as with
-    MUSIC_DETECT=0, never the piece failed and its engine call made again, and failures within a piece are summarised
-    into a single warning. Nothing here depends on another piece: the final layer runs it for several pieces at once
-    and labels them in order (label)."""
+    or its parts (split_speakers) each with the voiceprint dia.add takes; a part the embedder could not take (the NPU
+    service is down) gets None, and label() says S? for that part rather than handing the diarist one. A sentence with
+    no samples in x is too short. music failing on a sentence's samples (the service's 400, 413 or 422: compute.py) is
+    music not heard: as with MUSIC_DETECT=0, never the piece failed and its engine call made again, and failures within
+    a piece are summarised into a single warning. Nothing here depends on another piece: the final layer runs it for
+    several pieces at once and labels them in order (label)."""
     out, music_errors, music_checked = [], [], 0
     for g in segs:
         g["engine_speaker"] = g.get("speaker")
