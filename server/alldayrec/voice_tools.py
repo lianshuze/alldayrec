@@ -56,7 +56,7 @@ def on() -> bool:
 
 def model() -> str:
     """The voiceprint model as seg_emb names it."""
-    return f"{infer.EMB}@{infer.MODELS[infer.EMB][:12]}"
+    return infer.EMBED_TAG
 
 
 def unit(v) -> np.ndarray:
