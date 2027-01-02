@@ -55,6 +55,11 @@ STREAM_IDLE_S = 12
 # a server restart) a minute of window drafts at most. Not ENGINE first: the final layer's qwen is on the stream's
 # account, in arrears with it, and a qwen timing out would hold every draft pass up by its timeout
 STREAM_RETRY_S = 60
+# qwen-stream: defer opening a WebSocket when newly arrived audio has no VAD speech or pending onset
+# (e.g. a recorder's isolated 100 ms keepalive every 30 s during silence), keeping a short contiguous pre-roll
+# so real speech starts are sent intact. Set DRAFT_STREAM_VAD_GATE=0 to restore immediate open on every sample.
+DRAFT_STREAM_VAD_GATE = os.environ.get("DRAFT_STREAM_VAD_GATE", "1") != "0"
+STREAM_PREROLL_S = 1.0
 # a backlog's final pieces of one device on their way at once (cut ahead, labelled and committed in order): engine
 # calls, and of them taking voiceprints (each a threads.INFER call, INFER_THREADS threads). Realtime has one piece
 FINAL_ASR_CONCURRENCY = int(os.environ.get("FINAL_ASR_CONCURRENCY", "4"))
@@ -211,6 +216,48 @@ def record_speed(st, elapsed, seconds):
 
 def pause_draft(st, backlog_s):
     return backlog_s > CHUNK_S + 180 or time.monotonic() < st.slow_until
+
+
+def _earliest_speech(dseg: Segmenter, st: PipelineState, base: int) -> int | None:
+    """Earliest stream sample where strict/loose VAD speech past `base` begins, or None when none exists."""
+    starts: list[int] = [a for a, b in dseg.speech if b > base]
+    if (o := dseg.open_speech()) is not None:
+        starts.append(o)
+    if dseg.pending is not None and dseg.pending[1] > base:
+        starts.append(dseg.pending[0])
+    if st.draft_utts:
+        starts.extend(dseg.sample_at(u[0]) for u in st.draft_utts if dseg.sample_at(u[1]) > base)
+    if not starts and (not dseg.silent or (st.last_speech is not None and dseg.sample_at(st.last_speech) > base)):
+        return base
+    return min(starts) if starts else None
+
+
+def stream_gate(dseg: Segmenter, st: PipelineState, base: int, silent_to: int) -> tuple[bool, int, int]:
+    """Decide whether qwen-stream should open a session for [base, dseg.samples).
+
+    Returns (open_session, next_base, next_silent_to):
+    - When no VAD speech or pending onset exists past `base`, defer opening (`open_session=False`), record
+      `next_silent_to = max(silent_to, dseg.samples)`, and advance `next_base` only past silence older than
+      STREAM_PREROLL_S or before the latest clock re-anchor (gap > 0.5 s), preserving contiguous pre-roll.
+    - When speech or pending onset exists, open (`open_session=True`), skipping any earlier anchor boundary
+      before speech (`base < anchor <= max(silent_to, first_speech)`) so stale pre-gap keepalives are not prepended.
+    """
+    first = _earliest_speech(dseg, st, base)
+    if first is None:
+        next_silent = max(silent_to, dseg.samples)
+        keep_from = max(base, dseg.samples - round(STREAM_PREROLL_S * SR))
+        if dseg.anchors and dseg.anchors[-1][0] > keep_from:
+            keep_from = dseg.anchors[-1][0]
+        return False, keep_from, next_silent
+    limit = max(silent_to, first)
+    skip = base
+    for idx, _ in reversed(dseg.anchors):
+        if idx <= base:
+            break
+        if idx <= limit:
+            skip = idx
+            break
+    return True, skip, silent_to
 
 
 async def pipeline(device: str):
@@ -1205,6 +1252,7 @@ async def pipeline(device: str):
         when there is none) for STREAM_RETRY_S, then the next session is tried: one that hears a sentence or ends takes
         them back."""
         down, retry_at = None, 0.0  # since when sessions fail (monotonic; None: they work), and when to try the next
+        silent_to = 0  # highest dseg.samples confirmed free of VAD speech / pending onset
 
         def up():
             nonlocal down
@@ -1223,6 +1271,16 @@ async def pipeline(device: str):
             base = max(dseg.audio_base, dseg.sample_at(st.draft_to))
             if dseg.samples <= base:
                 continue  # nothing to send: the server would end the session after 23 s and count it failed
+            if DRAFT_STREAM_VAD_GATE:
+                should_open, next_base, silent_to = stream_gate(dseg, st, base, silent_to)
+                if next_base > base:
+                    base = next_base
+                    target = dseg.time_at(base)
+                    if target > st.draft_to:
+                        st.draft_to = target
+                        db.put_kv(f"draft_to:{device}", iso(st.draft_to))
+                if not should_open or dseg.samples <= base:
+                    continue
             sent, t, err, finished = base, time.perf_counter(), None, False
             session = qwen_stream.Session()
             try:
