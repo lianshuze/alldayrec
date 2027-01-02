@@ -70,6 +70,14 @@ The first transcription request downloads the X-ASR model tarball (about 136 MB)
 
 All the related settings are in [Configuration](../reference/configuration.md).
 
+### Live drafts from a self-hosted service
+
+Keep your final `ENGINE`. Set `DRAFT_ENGINE=openai-stream` and supply the `OPENAI_ASR_BASE_URL`, `OPENAI_ASR_MODEL` and optional key described below. By default the server sends a WAV embedded in an `audio_url` to `/chat/completions`. Use `OPENAI_STREAM_API=transcriptions` for multipart-only services. The connection test checks the selected draft endpoint. To switch back, restore `DRAFT_ENGINE=qwen-stream` and its key, then restart.
+
+Every `OPENAI_STREAM_STEP_S=0.5` seconds the server resubmits the current utterance. The prefix shared by two consecutive results stays visible. A quiet step or `OPENAI_STREAM_WINDOW_S=15` seconds ends the utterance. Long utterances can break mid-word. Repeated uploads increase usage on metered services. If streaming fails with no fallback configured, windowed drafts use the same service's transcription endpoint. Spoken questions use that endpoint by default too. Final audio still goes to `ENGINE`.
+
+Chat output is limited by audio duration up to `OPENAI_STREAM_MAX_TOKENS=256`. Change `OPENAI_STREAM_REPETITION_PENALTY` from `1.12` to `1` to omit the parameter on services that reject it. Both stream modes and batch transcription shorten looping suffixes. This can shorten deliberate extended repetitions too.
+
 ## Connect a self-hosted transcription service
 
 Keep your summary and chat settings. For a synchronous OpenAI-compatible endpoint, change three settings. Use an address reachable from the server and the model name your service advertises.

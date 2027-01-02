@@ -21,7 +21,7 @@ from alldayrec import infer
 from alldayrec import live
 from alldayrec import perf
 from alldayrec import push_dispatch
-from alldayrec import qwen_stream
+from alldayrec import openai_stream, qwen_stream
 from alldayrec import summary
 from alldayrec import tenant
 from alldayrec import threads
@@ -1231,18 +1231,18 @@ async def pipeline(device: str):
         at = lambda s: dseg.time_at(a + int(s * SR))
         if not g["final"]:
             st.partial = {"id": "p" + device, "start": at(0).isoformat(timespec="milliseconds"), "end": at((b - a) / SR).isoformat(timespec="milliseconds"),
-                          "speaker": "", "text": g["text"], "state": "draft", "source": device, "engine": "qwen-stream"}
+                          "speaker": "", "text": g["text"], "state": "draft", "source": device, "engine": asr.DRAFT_ENGINE}
             await ws.broadcast({"type": "partial", "device": device, "row": st.partial})
             return
         st.partial = None
         seg = {"start_ms": 0, "end_ms": (b - a) * 1000 // SR, "text": g["text"], "speaker": None}
         _assign_anon_speakers([seg], draft_anon_map)
         rows = final_rows([seg], {seg["speaker"]: seg["speaker"]}, at(0), (b - a) / SR, None, 0.0, at, 0.0)[2]
-        await publish_drafts(rows, at((b - a) / SR), "qwen-stream")
-        st.draft = {"at": dt.datetime.now().isoformat(timespec="seconds"), "engine": "qwen-stream", "to": iso(st.draft_to)}
+        await publish_drafts(rows, at((b - a) / SR), asr.DRAFT_ENGINE)
+        st.draft = {"at": dt.datetime.now().isoformat(timespec="seconds"), "engine": asr.DRAFT_ENGINE, "to": iso(st.draft_to)}
 
     async def stream_loop():
-        """DRAFT_ENGINE qwen-stream: while drafting(), one streaming session (qwen_stream) fed the draft stream's audio as
+        """While drafting(), one streaming session fed the draft stream's audio as
         it comes, every 0.2 s, from where drafts or final rows stop (as draft_loop); each sentence it ends is a draft row
         at once, the one still being said is shown as `partial`. A session opens only when there is audio past that
         point and is finished once STREAM_IDLE_S pass without new audio (a phone with its screen off sends a minute at
@@ -1251,6 +1251,7 @@ async def pipeline(device: str):
         session heard. One that failed hands the drafts to draft passes (draft_round) by ENGINE_FALLBACK (window_engine
         when there is none) for STREAM_RETRY_S, then the next session is tried: one that hears a sentence or ends takes
         them back."""
+        stream = openai_stream if asr.DRAFT_ENGINE == asr.OPENAI_STREAM else qwen_stream
         down, retry_at = None, 0.0  # since when sessions fail (monotonic; None: they work), and when to try the next
         silent_to = 0  # highest dseg.samples confirmed free of VAD speech / pending onset
 
@@ -1282,7 +1283,7 @@ async def pipeline(device: str):
                 if not should_open or dseg.samples <= base:
                     continue
             sent, t, err, finished = base, time.perf_counter(), None, False
-            session = qwen_stream.Session()
+            session = stream.Session()
             try:
                 async with session as s, anyio.create_task_group() as tg:
                     async def pump():
@@ -1319,8 +1320,8 @@ async def pipeline(device: str):
                 retry_at = time.monotonic() + STREAM_RETRY_S
             finally:
                 duration = (sent - base) / SR
-                db.add_call("draft", "qwen-stream", device, round((time.perf_counter() - t) * 1000), err and asr.failure(err),
-                            duration, **qwen_stream.usage(session, duration))
+                db.add_call("draft", asr.DRAFT_ENGINE, device, round((time.perf_counter() - t) * 1000), err and asr.failure(err),
+                            duration, **stream.usage(session, duration))
             st.partial = None
             await ws.broadcast({"type": "partial", "device": device, "row": None})
 
@@ -1334,7 +1335,7 @@ async def pipeline(device: str):
     try:
         async with anyio.create_task_group() as ptg:
             st.ask = ask
-            drafts = stream_loop if asr.DRAFT_ENGINE == "qwen-stream" else draft_loop
+            drafts = stream_loop if asr.DRAFT_ENGINE in ("qwen-stream", asr.OPENAI_STREAM) else draft_loop
             for name, part in (("feed", feed), ("edge", edge_feed), ("draft", drafts), ("final", final_loop)):
                 ptg.start_soon(forever, part, name=f"{name}:{device}")
     finally:

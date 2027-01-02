@@ -53,7 +53,7 @@ VOICE_END_S = 10  # after the page let go, how long the stream has for its last 
 @router.post("/api/asr/test")
 async def test_asr():
     """Check the configured transcription service with a synthetic tone."""
-    if auth.hide_operator_diagnostics() or asr.OPENAI not in asr.engines():
+    if auth.hide_operator_diagnostics() or not asr.uses_openai():
         raise HTTPException(404)
     await tenant.require_processing()
     return await asr.compatible().probe()
@@ -540,6 +540,8 @@ async def ask_voice(request: Request):
 def voice_engine() -> str:
     """Whole questions never use the recording fallback."""
     chosen = asr.ASR_VOICE_ENGINE or asr.DRAFT_ENGINE
+    if chosen == asr.OPENAI_STREAM:
+        return asr.OPENAI
     if chosen == "qwen-stream":
         return "qwen" if asr.ASR_VOICE_ENGINE else asr.ENGINE
     return chosen or asr.ENGINE

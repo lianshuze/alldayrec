@@ -36,6 +36,7 @@ log = logging.getLogger("live")
 
 
 OPENAI = "openai-compatible"
+OPENAI_STREAM = "openai-stream"
 ENGINE = os.environ.get("ENGINE") or "qwen"  # final layer (PROVIDERS)
 DRAFT_ENGINE = os.environ.get("DRAFT_ENGINE") or ENGINE  # draft layer's (stepfun-sse: fast, no speakers, drafts are replaced anyway;
                                                          # qwen-stream: one streaming session while a page watches, stream_loop)
@@ -345,8 +346,22 @@ def engines():
     return set(filter(None, (ENGINE, DRAFT_ENGINE, ENGINE_FALLBACK, ASR_VOICE_ENGINE)))
 
 
+def uses_openai():
+    return bool({OPENAI, OPENAI_STREAM} & engines())
+
+
 def validate():
     selected = engines()
+    if OPENAI_STREAM in (ENGINE, ENGINE_FALLBACK, ASR_VOICE_ENGINE):
+        raise SystemExit("openai-stream is only available for DRAFT_ENGINE")
+    if OPENAI_STREAM in selected:
+        from alldayrec import openai_stream
+        try:
+            openai_stream.Config.read()
+        except ASRError as error:
+            raise SystemExit(error.user_hint) from None
+        selected.remove(OPENAI_STREAM)
+        selected.add(OPENAI)
     if selected - SPECS.keys() - {"qwen-stream"} or "qwen-stream" in (ENGINE, ENGINE_FALLBACK):
         raise SystemExit(f"Choose an ASR engine from {', '.join(SPECS)} (draft/voice also accept qwen-stream)")
     try:
@@ -359,7 +374,7 @@ def validate():
 
 def diagnostics():
     result = dict(engine=ENGINE, draft_engine=DRAFT_ENGINE, fallback_engine=ENGINE_FALLBACK or None)
-    if OPENAI in engines():
+    if uses_openai():
         result["asr"] = compatible().status()
     return result
 
@@ -367,6 +382,8 @@ def diagnostics():
 def window_engine() -> str:
     """Who hears a whole window for the draft layer: DRAFT_ENGINE when it takes one,
     else (qwen-stream is a session) the final layer's; ENGINE_FALLBACK after it as ever (engine_segs)."""
+    if DRAFT_ENGINE == OPENAI_STREAM:
+        return OPENAI  # stay on the configured service even when the final engine is remote
     return DRAFT_ENGINE if DRAFT_ENGINE in PROVIDERS else ENGINE
 
 

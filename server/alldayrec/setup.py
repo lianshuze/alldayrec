@@ -217,7 +217,7 @@ async def report(port: int, diagnose: bool) -> dict:
               "key_configured": bool(key)}
     if diagnose:
         from alldayrec import addresses, asr
-        if asr.OPENAI in asr.engines():
+        if asr.uses_openai():
             try:
                 result["asr"] = await asr.compatible().probe()
             except asr.ASRError as error:
@@ -229,6 +229,9 @@ async def report(port: int, diagnose: bool) -> dict:
         result["interfaces"] = sorted({a["kind"] for a in addresses.pick(addresses.interfaces(), bind)})
         root = next(p for p in (tenant.DATA_DIR, *tenant.DATA_DIR.parents) if p.exists())
         base = BASE if not env or os.getenv("DASHSCOPE_API_KEY") else os.getenv("LLM_BASE_URL")
+        if asr.OPENAI_STREAM in asr.engines() and not asr.engines() & {"qwen", "qwen-stream"}:
+            # A saved wizard key is unrelated to this operator's local ASR configuration.
+            key, base = os.getenv("LLM_API_KEY"), os.getenv("LLM_BASE_URL")
         result.update(disk_free_bytes=shutil.disk_usage(root).free, ffmpeg=bool(shutil.which("ffmpeg")),
                       key_check=await probe(key, base) if key and base else "not_configured")
     return result

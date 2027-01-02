@@ -162,6 +162,37 @@ async def response(r):
     return data
 
 
+def trim_repetition_loop(text: str) -> str:
+    """Keep one copy of a repeated suffix. Never collapse a numeric run or an interior phrase."""
+    # Word boundaries cover long phrases, character boundaries also cover unsegmented scripts.
+    # Compare from the end only. Preserve original spelling, spacing and final punctuation.
+    for pattern in (r"\w+", r"\w"):
+        units = re.findall(pattern, text)
+        for n in range(1, min(16, len(units) // 3) + 1):
+            tail = units[-n:]
+            phrase = "".join(tail)
+            if not any(c.isalpha() for c in phrase):
+                continue
+            pos = len(units) - n
+            while pos >= n and units[pos-n:pos] == tail:
+                pos -= n
+            count = (len(units) - pos) // n
+            if count >= (6 if len(phrase) == 1 else 3):
+                for i, match in enumerate(re.finditer(pattern, text), 1):
+                    if i == pos + n:
+                        cut = match.end()
+                return text[:cut] + text[match.end():]
+    return text
+
+
+def transcript(text):
+    if not isinstance(text, str):
+        raise _error("json")
+    if "<asr_text>" in text:
+        text = text.split("<asr_text>", 1)[1].strip()
+    return trim_repetition_loop(text)
+
+
 def _timed(items, offset, duration, key):
     if not isinstance(items, list):
         raise _error("json")
@@ -203,15 +234,17 @@ def parse(data, start, end, mode):
         segments = [dict(start_ms=words[0]["start_ms"], end_ms=words[-1]["end_ms"],
                          text=text or "".join(w["text"] for w in words))]
     for g in segments:
+        g["text"] = transcript(g["text"])
         g["_timing"] = "segment"
         group = [w for w in words if g["start_ms"] <= w["start_ms"] < g["end_ms"]]
         if group:
             g["words"] = alignment.provider_words(group, g["text"], "start_ms", "end_ms")
     if segments:
-        return segments
+        return [g for g in segments if g["text"]]
     if text is None:
         raise _error("json")
-    if not text.strip():
+    text = transcript(text)
+    if not text:
         return []
     if mode not in ("auto", "none"):
         raise _error("timing")
@@ -225,6 +258,7 @@ class Adapter:
         self.failures = self.hard = self.until = 0
         self.issue = None
         self.slots = anyio.Condition()
+        self.stream_lock = anyio.Lock()
         self.active = self.finals = 0
 
     @asynccontextmanager
@@ -369,6 +403,14 @@ class Adapter:
     async def probe(self):
         """A tone, no tenant data, hotwords or fallback. Never use a request-supplied URL."""
         tone = (800 * np.sin(2 * np.pi * 440 * np.arange(SR * 3 // 2) / SR)).astype(np.int16)
+        if asr.DRAFT_ENGINE == asr.OPENAI_STREAM:
+            from alldayrec import openai_stream
+            try:
+                async with openai_stream.Session() as session:
+                    await session.recognize(tone)
+                return dict(ok=True, timing="vad")
+            except ASRError as error:
+                return dict(ok=False, error=error.kind, hint=error.user_hint, status=error.status_code)
         async with self.slot(True):
             try:
                 await self.recognize(tone, 0, len(tone), "test")

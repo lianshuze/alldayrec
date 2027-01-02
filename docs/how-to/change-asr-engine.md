@@ -70,6 +70,14 @@ ENGINE_FALLBACK=
 
 所有相关变量见[配置项](../reference/configuration.md)。
 
+### 使用自建服务实时出初稿
+
+保留定稿的 `ENGINE`，设置 `DRAFT_ENGINE=openai-stream`，填写下节的 `OPENAI_ASR_BASE_URL`、`OPENAI_ASR_MODEL` 和可选密钥。默认通过 `/chat/completions` 发送内嵌 WAV 的 `audio_url`。只支持文件转写的服务可设 `OPENAI_STREAM_API=transcriptions`。测连会检查所选的初稿接口。要切回千问实时流，恢复 `DRAFT_ENGINE=qwen-stream` 和对应密钥，重启服务。
+
+每隔 `OPENAI_STREAM_STEP_S=0.5` 秒重新发送当前句的音频，连续两次识别一致的开头会保留，遇到静音或达到 `OPENAI_STREAM_WINDOW_S=15` 秒就另起一句。长句可能在词中间切开。音频会重复提交，使用按时长计费的服务前请先估算用量。初稿流中断且未设备用引擎时，临时按窗口调用同一服务的文件转写接口。语音提问默认也用该文件接口。定稿仍会发送给 `ENGINE`。
+
+聊天接口按音频长度限制输出，最多 `OPENAI_STREAM_MAX_TOKENS=256` 个 token。服务不支持重复惩罚时，将 `OPENAI_STREAM_REPETITION_PENALTY` 从 `1.12` 改为 `1` 即可省略该参数。两种接口和批量转写都会缩短明显循环的句尾，有意连续重复的长串也可能被缩短。
+
 ## 接入自建转写服务
 
 已有同步的 OpenAI 格式转写服务时，保留现有的总结和问答配置，只改三项。将示例域名换成服务器能访问的地址，模型名照服务实际提供的填写。
