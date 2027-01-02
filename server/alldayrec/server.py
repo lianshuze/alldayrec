@@ -155,6 +155,7 @@ def _clear_tenant_memory(t: tenant.Tenant) -> None:
                 pass
         t.summaries = None
     t.clients.clear()
+    t.voice_clients.clear()
     t.events.clear()
     t.undo.clear()
     t.devices.clear()
@@ -224,15 +225,10 @@ async def unregister_tenant(tenant_id: str, *, timeout: float = 5.0) -> tenant.T
                 return None
             t.closed = True
             t.stop_event.set()
-            active_clients = list(t.clients)
-            t.clients.clear()
+            active_clients = ws.detach_clients(t)
         if t.scope is not None:
             t.scope.cancel()
-        for client_ws in active_clients:
-            try:
-                await client_ws.close(code=4401)
-            except Exception:
-                pass
+        await ws.close_clients(active_clients)
         stopped_cleanly = True
         if t.stopped is not None:
             with anyio.move_on_after(timeout) as cs:

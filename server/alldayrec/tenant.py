@@ -115,7 +115,8 @@ class Tenant:
     ownership_tenant_uid: str | None = None
     ownership_permissions: tuple[str, ...] | None = None
     # its state in memory: what its pages see and what its pipelines run on
-    clients: set = field(default_factory=set)       # its WebSockets
+    clients: set = field(default_factory=set)       # page WebSockets receiving broadcasts
+    voice_clients: set = field(default_factory=set)  # voice sockets must never receive page broadcasts
     events: list = field(default_factory=list)      # its system log, the last 300
     devices: dict[str, "PipelineState"] = field(default_factory=dict)
     ask_catalog_cache: dict = field(default_factory=dict)  # short-TTL L1 deep-ask catalog cache (ask_deep.py)
@@ -423,6 +424,7 @@ def _create_windows_file(path, data):
         if not _private_windows_file(path, handle):
             raise PermissionError("Cannot protect tenants file on this volume")
         win32file.WriteFile(handle, data.encode("utf-8"))
+        win32file.FlushFileBuffers(handle)
     finally:
         handle.Close()
 
@@ -439,6 +441,34 @@ def create(path: Path = FILE) -> str:
         with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
             f.write(data)
     return t["token"]
+
+
+def can_rotate_token() -> bool:
+    """An atomic replacement needs write access to both the file and its directory."""
+    try:
+        return (FILE.is_file() and not FILE.is_symlink()
+                and bool(FILE.stat().st_mode & 0o222) and os.access(FILE, os.W_OK)
+                and bool(FILE.parent.stat().st_mode & 0o222) and os.access(FILE.parent, os.W_OK | os.X_OK))
+    except OSError:
+        return False
+
+
+def rotate_token(t: Tenant) -> None:
+    """Caller holds LOCK. Keep operator edits and unknown fields, and fail closed on a stale entry."""
+    from alldayrec import setup
+
+    if not can_rotate_token():
+        raise PermissionError
+    rows = json.loads(FILE.read_text(encoding="utf-8-sig"))
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise ValueError
+    matches = [row for row in rows if row.get("id") == t.id]
+    if len(matches) != 1 or matches[0].get("token") != t.token:
+        raise ValueError
+    fresh = secrets.token_urlsafe(24)
+    matches[0]["token"] = fresh
+    setup.private_write(FILE, json.dumps(rows, ensure_ascii=False, indent=1) + "\n")
+    t.token = fresh
 
 
 def snapshot(ts: list[Tenant]) -> tuple[Tenant, ...]:

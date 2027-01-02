@@ -191,6 +191,11 @@ def scope_id(t: tenant.Tenant) -> str:
     return hmac.new(b"alldayrec-scope-v1", f"{t.id}\0{t.token}".encode("utf-8"), hashlib.sha256).hexdigest()[:16]
 
 
+def set_login_cookies(resp: Response, t: tenant.Tenant) -> None:
+    resp.set_cookie("token", t.token, max_age=_COOKIE_MAX_AGE, httponly=True, samesite="lax")
+    resp.set_cookie(SCOPE_COOKIE, scope_id(t), max_age=_COOKIE_MAX_AGE, httponly=False, samesite="lax")
+
+
 def _scope_cookie_header(value: str) -> bytes:
     return f"{SCOPE_COOKIE}={value}; Max-Age={_COOKIE_MAX_AGE}; Path=/; SameSite=lax".encode("ascii")
 
@@ -324,8 +329,7 @@ class Tenants:
                 status_code=303,
                 headers={"Cache-Control": "no-store"},
             )  # relative: the proxy owns the scheme
-            resp.set_cookie("token", t.token, max_age=_COOKIE_MAX_AGE, httponly=True, samesite="lax")
-            resp.set_cookie(SCOPE_COOKIE, scope_id(t), max_age=_COOKIE_MAX_AGE, httponly=False, samesite="lax")
+            set_login_cookies(resp, t)
             return await resp(scope, receive, send)
         auth_hdr = c.headers.get("authorization", "")
         bearer_tok = auth_hdr[7:] if len(auth_hdr) > 7 and auth_hdr[:7].lower() == "bearer " else ""
@@ -343,11 +347,15 @@ class Tenants:
                 return await send({"type": "websocket.close", "code": 4401})
             if ownership_req:
                 return await certificate_denied(401, "unauthenticated")(scope, receive, send)
-            return await Response("token required: open /?token=<your token> once", 401)(scope, receive, send)
+            return await Response("token required: open /?token=<your token> once", 401,
+                                  headers={"Cache-Control": "no-store"})(scope, receive, send)
         if ownership_req and auth_via == "cookie":
             return await certificate_denied(401, "unauthenticated")(scope, receive, send)
         tenant.enter(t)  # this request's task and what it starts
         scope = {**scope, "auth_via": auth_via}
+        if scope["type"] == "websocket" or scope["path"] == "/api/token/rotate":
+            # The tenant may rotate while we wait for the handshake or the confirmation body.
+            scope["static_scope"] = scope_id(t)
         # Keep the non-HttpOnly scope cookie aligned for browser/WebView page and API sessions (including existing
         # sessions upgrading to this server and single-tenant loopback no-auth sessions). Never attach per-tenant
         # Set-Cookie headers to public immutable /assets/* responses; Bearer-only API callers are also untouched.
@@ -361,7 +369,7 @@ class Tenants:
             if c.cookies.get(SCOPE_COOKIE) != expected:
                 cookie_hdr = _scope_cookie_header(expected)
                 async def scoped_send(message):
-                    if message["type"] == "http.response.start":
+                    if message["type"] == "http.response.start" and expected == scope_id(t):
                         message = {**message, "headers": [*message.get("headers", []), (b"set-cookie", cookie_hdr)]}
                     await send(message)
                 return await self.app(scope, receive, scoped_send)

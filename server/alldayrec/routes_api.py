@@ -42,6 +42,7 @@ from alldayrec.monitor import status
 from alldayrec.recap_schedule import write_recap
 from alldayrec.tenant import T
 from alldayrec.transcript import merge_drafts
+from alldayrec.ws import accept_client
 
 log = logging.getLogger("live")
 router = APIRouter()
@@ -561,7 +562,16 @@ async def ask_voice_ws(ws: WebSocket):
     if not await tenant.processing_allowed():
         await ws.close(code=4402, reason="processing_paused")
         return
-    await ws.accept()
+    clients = T().voice_clients
+    if not await accept_client(ws, clients):
+        return
+    try:
+        await _ask_voice(ws)
+    finally:
+        clients.discard(ws)
+
+
+async def _ask_voice(ws: WebSocket):
     cap = VOICE_MAX_S * audio.SR * 2
     pcm, said, out = bytearray(), [""], {}  # the sentences ended, then the one being said
     streams = (asr.ASR_VOICE_ENGINE or asr.DRAFT_ENGINE or asr.ENGINE) in ("qwen", "qwen-stream")

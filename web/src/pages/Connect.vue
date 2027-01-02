@@ -9,7 +9,7 @@ import Icon from "../components/Icon.vue";
 import { lang, t } from "../i18n";
 import { hostedApk, releases } from "../lib/apk";
 import { aiGuide } from "../lib/aiGuide";
-import { get, post, type Status } from "../lib/api";
+import { ApiError, get, post, type Status } from "../lib/api";
 import { copyText } from "../lib/clipboard";
 import { isPublicHttpsUrl } from "../lib/publicUrl";
 import { toast } from "../lib/toast";
@@ -98,18 +98,28 @@ onMounted(async () => {
 const qr = ref(""),
   error = ref(""),
   token = ref("");
+const canRotate = ref<boolean>(),
+  rotateDialog = ref<HTMLDialogElement>(),
+  rotating = ref(false);
 onMounted(async () => {
   try {
-    token.value = (await get<{ token: string }>("/api/app-setup")).token;
+    const setup = await get<{ token: string; can_rotate_token?: boolean }>("/api/app-setup", { rotation: "1" });
+    token.value = setup.token;
+    // In the app, rotating would disconnect the phone displaying the new QR code.
+    canRotate.value = ourApp ? undefined : setup.can_rotate_token;
     if (openAi) nextTick(() => document.getElementById("ai")?.scrollIntoView());
   } catch (e) {
     error.value = (e as Error).message;
   }
 });
-watch([address, token], async ([a, tok]) => {
-  if (!a || error.value) return void (qr.value = "");
+watch([address, token], async ([a, tok], _, onCleanup) => {
+  qr.value = "";
+  if (!a || error.value) return;
+  let stale = false;
+  onCleanup(() => (stale = true));
   const url = `${a}/?token=${encodeURIComponent(tok)}`;
-  qr.value = await QRCode.toDataURL(url, { width: 320, margin: 2 });
+  const image = await QRCode.toDataURL(url, { width: 320, margin: 2 });
+  if (!stale) qr.value = image;
 });
 const tokenCopied = ref(false);
 async function copyToken() {
@@ -357,6 +367,25 @@ async function copy(c: (typeof CLIENTS)[number]) {
   copied.value = c.name;
   setTimeout(() => copied.value === c.name && (copied.value = ""), 2000);
 }
+
+async function rotateToken() {
+  if (!canRotate.value || rotating.value) return;
+  rotating.value = true;
+  try {
+    const result = await post<{ token: string }>("/api/token/rotate", { confirm: true });
+    token.value = result.token;
+    tokenCopied.value = guideCopied.value = guideError.value = false;
+    copied.value = "";
+    phone.value = false;
+    toast(t("connect.rotated"));
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 403) canRotate.value = false;
+    else toast(t("connect.rotateFailed"));
+  } finally {
+    rotating.value = false;
+    rotateDialog.value?.close();
+  }
+}
 </script>
 
 <template>
@@ -452,10 +481,30 @@ async function copy(c: (typeof CLIENTS)[number]) {
                   ><code>{{ address }}</code></template
                 ></I18nT
               >
-              <button v-if="token" class="inline" @click="copyToken">
+            </p>
+            <div v-if="token" class="token-actions">
+              <button @click="copyToken">
                 {{ tokenCopied ? t("connect.copied") : t("connect.copyToken") }}
               </button>
+              <button v-if="canRotate !== undefined" :disabled="!canRotate || rotating" @click="rotateDialog?.showModal()">
+                {{ t("connect.rotateToken") }}
+              </button>
+            </div>
+            <p v-if="token && canRotate === false" class="muted" role="status">
+              {{ t("connect.rotateReadOnly") }}
             </p>
+            <dialog v-if="token && canRotate" ref="rotateDialog" aria-labelledby="rotate-title" @cancel="rotating && $event.preventDefault()">
+              <h2 id="rotate-title">{{ t("connect.rotateTitle") }}</h2>
+              <p>{{ t("connect.rotateDevices") }}</p>
+              <p>{{ t("connect.rotateTools") }}</p>
+              <p><strong>{{ t("connect.rotateSafe") }}</strong></p>
+              <div class="token-actions">
+                <button autofocus :disabled="rotating" @click="rotateDialog?.close()">{{ t("connect.rotateCancel") }}</button>
+                <button class="btn-primary" :disabled="rotating" @click="rotateToken">
+                  {{ t(rotating ? "connect.rotating" : "connect.rotateConfirm") }}
+                </button>
+              </div>
+            </dialog>
           </template>
           <p v-if="phone" class="ok">{{ t("connect.connected") }}</p>
         </div>
@@ -1492,9 +1541,28 @@ h2 {
 .where p {
   font-size: var(--fs-xs);
 }
-.inline {
-  min-height: 28px;
-  margin-left: var(--space-1);
+.token-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+.token-actions button {
+  min-height: 44px;
+}
+dialog {
+  width: min(400px, calc(100% - 32px));
+  padding: var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--fg);
+}
+dialog::backdrop {
+  background: rgba(0, 0, 0, 0.45);
+}
+dialog .token-actions {
+  justify-content: flex-end;
 }
 .frame {
   /* the QR is always black-on-white (scanners need that contrast); a fixed white box keeps it readable in dark mode too */

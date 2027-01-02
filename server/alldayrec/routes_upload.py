@@ -13,6 +13,7 @@ import anyio.to_thread
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from starlette.background import BackgroundTask
 
 from alldayrec import account_time, client_extensions
 from alldayrec import audio
@@ -495,7 +496,43 @@ async def client_config(request: Request):
 
 
 @router.get("/api/app-setup")
-async def app_setup():
+async def app_setup(response: Response, rotation: bool = False):
     """For the web page's QR: the token to hand the app (its tenant's, the one the page sent), so it doesn't need
     typing in by hand. Empty in no-auth mode, same as everywhere else."""
-    return {"token": T().token}
+    response.headers["Cache-Control"] = "no-store"
+    t = T()
+    # Installed apps expect exactly {"token": ...}. Only the Connect page asks about rotation.
+    if rotation and t.token and auth.get_provider() is None:
+        return {"token": t.token, "can_rotate_token": tenant.can_rotate_token()}
+    return {"token": t.token}
+
+
+@router.post("/api/token/rotate")
+async def rotate_token(request: Request):
+    """Replace the signed-in tenant's connection token after explicit confirmation."""
+    headers = {"Cache-Control": "no-store"}
+    if auth.get_provider() is not None or not request.scope.get("static_scope") or not T().token:
+        raise HTTPException(403, "Rotation unavailable", headers=headers)
+    try:
+        if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
+            raise ValueError
+        body = await request.json()
+        if not isinstance(body, dict) or body.get("confirm") is not True:
+            raise ValueError
+    except (ValueError, RecursionError):
+        raise HTTPException(400, "Explicit confirmation required", headers=headers) from None
+    t = T()
+    with tenant.LOCK:
+        if t.closed or request.scope["static_scope"] != auth.scope_id(t):
+            raise HTTPException(401, "Session expired", headers=headers)
+        try:
+            tenant.rotate_token(t)
+        except PermissionError:
+            raise HTTPException(403, "Configuration is read-only", headers=headers) from None
+        except (OSError, ValueError, RecursionError):
+            raise HTTPException(503, "Cannot update configuration", headers=headers) from None
+        clients = ws.detach_clients(t)
+        # Send the cookies before closing the old sockets, so this browser can reconnect immediately.
+        response = JSONResponse({"token": t.token}, headers=headers, background=BackgroundTask(ws.close_clients, clients))
+        auth.set_login_cookies(response, t)
+    return response

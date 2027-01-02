@@ -60,17 +60,44 @@ def note(text: str, kind: str = "info"):
         T().tg.start_soon(broadcast, e)
 
 
-@router.websocket("/ws")
-async def ws_endpoint(ws: WebSocket):
-    """Its tenant's pushes (Tenants let it in by its token)."""
+async def accept_client(ws: WebSocket, clients: set) -> bool:
+    from alldayrec import auth
+
     await ws.accept()
     t = T()
     with tenant.LOCK:
-        closed = t.closed
-        if not closed:
-            t.clients.add(ws)
-    if closed:
-        await ws.close(code=4401)
+        initial = getattr(ws, "scope", {}).get("static_scope")
+        if not t.closed and (initial is None or initial == auth.scope_id(t)):
+            clients.add(ws)
+            return True
+    await ws.close(code=4401)
+    return False
+
+
+def detach_clients(t: tenant.Tenant) -> set:
+    """Under tenant.LOCK, detach just the sockets present at revocation."""
+    active = t.clients | t.voice_clients
+    t.clients.clear()
+    t.voice_clients.clear()
+    return active
+
+
+async def close_clients(clients: set):
+    async def close(client):
+        try:
+            await client.close(code=4401)
+        except Exception:
+            pass  # already disconnected
+
+    async with anyio.create_task_group() as group:
+        for client in clients:
+            group.start_soon(close, client)
+
+
+@router.websocket("/ws")
+async def ws_endpoint(ws: WebSocket):
+    """Its tenant's pushes (Tenants let it in by its token)."""
+    if not await accept_client(ws, T().clients):
         return
     try:
         while True:
@@ -85,4 +112,6 @@ async def ws_endpoint(ws: WebSocket):
                 if m.get("wake"):
                     T().wake_at = time.time()
     except WebSocketDisconnect:
+        pass
+    finally:
         T().clients.discard(ws)
